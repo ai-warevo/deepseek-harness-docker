@@ -1,0 +1,288 @@
+# syntax=docker/dockerfile:1.7
+ARG BASE_IMAGE=docker.io/runzhliu/deepseek-harness:0.2.2-rc.4-r1
+
+FROM ghcr.io/astral-sh/uv:latest AS uv
+
+FROM ${BASE_IMAGE}
+ARG BASE_IMAGE
+
+USER root
+
+# Clang 22 and GCC 15 provide the current C++23 toolchains. CMake 4.x is
+# installed from forky for its current C++ modules/import-std support.
+COPY --from=uv /uv /uvx /bin/
+
+ENV UV_TOOL_DIR=/opt/uv/tools \
+    UV_TOOL_BIN_DIR=/usr/local/bin \
+    CONAN_HOME=/home/node/.dsh/conan2
+
+RUN echo 'deb https://deb.debian.org/debian forky main' > /etc/apt/sources.list.d/forky.list && \
+    printf 'Package: *\nPin: release n=forky\nPin-Priority: 100\n' > /etc/apt/preferences.d/forky && \
+    apt-get update && \
+    apt-get install -y --no-install-recommends \
+        build-essential \
+        ca-certificates \
+        clang-22 \
+        clang-format-22 \
+        clang-tidy-22 \
+        clang-tools-22 \
+        gdb \
+        gperf \
+        git \
+        libclang-rt-22-dev \
+        libc++-22-dev \
+        libc++abi-22-dev \
+        libssl-dev \
+        libunwind-22-dev \
+        lld-22 \
+        llvm-22-tools \
+        ninja-build \
+        qrencode \
+        zlib1g-dev \
+    && \
+    apt-get install -y --no-install-recommends -t forky cmake gcc-15 g++-15 gcovr && \
+    rm -rf /var/lib/apt/lists/* && \
+    ln -sf /usr/bin/gcc-15 /usr/bin/gcc && \
+    ln -sf /usr/bin/g++-15 /usr/bin/g++ && \
+    ln -sf /usr/bin/clang-22 /usr/bin/clang && \
+    ln -sf /usr/bin/clang++-22 /usr/bin/clang++ && \
+    ln -sf /usr/bin/lld-22 /usr/bin/lld && \
+    ln -sf /usr/bin/clang-format-22 /usr/bin/clang-format && \
+    ln -sf /usr/bin/clang-tidy-22 /usr/bin/clang-tidy && \
+    ln -sf /usr/bin/llvm-cov-22 /usr/bin/llvm-cov && \
+    ln -sf /usr/bin/llvm-profdata-22 /usr/bin/llvm-profdata && \
+    uv tool install --no-cache conan && \
+    install -d /opt/conan-profiles && \
+    printf '[settings]\nos=Linux\narch=x86_64\nbuild_type=Release\ncompiler=gcc\ncompiler.version=15\ncompiler.libcxx=libstdc++11\ncompiler.cppstd=23\n\n[conf]\ntools.system.package_manager:mode=install\n' \
+        > /opt/conan-profiles/gcc-15 && \
+    printf '[settings]\nos=Linux\narch=x86_64\nbuild_type=Release\ncompiler=clang\ncompiler.version=22\ncompiler.libcxx=libstdc++11\ncompiler.cppstd=23\n\n[conf]\ntools.build:compiler_executables={"c":"/usr/bin/clang-22","cpp":"/usr/bin/clang++-22"}\ntools.system.package_manager:mode=install\n' \
+        > /opt/conan-profiles/clang-22-libstdc && \
+    printf '[settings]\nos=Linux\narch=x86_64\nbuild_type=Release\ncompiler=clang\ncompiler.version=22\ncompiler.libcxx=libc++\ncompiler.cppstd=23\n\n[conf]\ntools.build:compiler_executables={"c":"/usr/bin/clang-22","cpp":"/usr/bin/clang++-22"}\ntools.build:cxxflags=["-stdlib=libc++"]\ntools.build:sharedlinkflags=["-stdlib=libc++","-lc++abi"]\ntools.build:exelinkflags=["-stdlib=libc++","-lc++abi"]\ntools.system.package_manager:mode=install\n' \
+        > /opt/conan-profiles/clang-22-libcxx && \
+    cmake --version && \
+    g++-15 --version && \
+    clang++-22 --version && \
+    conan --version && \
+    groupadd -g 1001 docker 2>/dev/null || true && \
+    usermod -aG docker node 2>/dev/null || true && \
+    \
+    # Agent productivity tools (from trixie)
+    apt-get update && \
+    apt-get install -y --no-install-recommends \
+        bat \
+        fd-find \
+        fzf \
+        gh \
+        htop \
+        zoxide && \
+    ln -sf /usr/bin/fdfind /usr/bin/fd && \
+    ln -sf /usr/bin/batcat /usr/bin/bat && \
+    rm -rf /var/lib/apt/lists/* && \
+    npm install -g diff-so-fancy
+
+# GUI Development: X11, OpenGL dev headers, Xvfb (separate layer for caching)
+RUN apt-get update && \
+    apt-get install -y --no-install-recommends \
+        gperf \
+        libx11-dev \
+        libxrandr-dev \
+        libxinerama-dev \
+        libxcursor-dev \
+        libxi-dev \
+        libgl1-mesa-dev \
+        libgl1-mesa-dri \
+        libglx-mesa0 \
+        libglu1-mesa-dev \
+        mesa-common-dev \
+        mesa-utils \
+        xvfb \
+        x11-utils && \
+    rm -rf /var/lib/apt/lists/*
+
+
+# Pre-populate Dear ImGui docking branch (headers only, not on ConanCenter)
+# KEEP SOURCE for debugging/inspection
+RUN git clone --branch v1.91.8-docking --depth 1 https://github.com/ocornut/imgui.git /opt/deps/src/imgui && \
+    mkdir -p /opt/deps/include/imgui && \
+    cp /opt/deps/src/imgui/*.h /opt/deps/src/imgui/*.cpp /opt/deps/include/imgui/ && \
+    cp /opt/deps/src/imgui/backends/imgui_impl_glfw.* /opt/deps/src/imgui/backends/imgui_impl_opengl3.* /opt/deps/include/imgui/
+
+# STB (header-only, not on ConanCenter docking variant)
+RUN git clone --depth 1 https://github.com/nothings/stb.git /tmp/stb && \
+    mkdir -p /opt/deps/include/stb && \
+    cp /tmp/stb/*.h /opt/deps/include/stb/ && \
+    rm -rf /tmp/stb
+
+# Pre-populate C++ dependencies via Conan for all three toolchain variants.
+# Each profile installs into its own prefix so CMake find_package works
+# with the right ABI: /opt/deps/{gcc-15,clang-22-libstdc,clang-22-libcxx}/
+RUN printf '[requires]\nfmt/12.1.0\nspdlog/1.17.0\ncatch2/3.16.1\nnlohmann_json/3.12.0\nstb/cci.20240531\n\n[generators]\nCMakeDeps\nCMakeToolchain\n' \
+        > /opt/conanfile.txt && \
+    for profile in gcc-15 clang-22-libstdc clang-22-libcxx; do \
+        install -d /opt/deps/${profile} && \
+        conan install /opt/conanfile.txt \
+            --profile:host=/opt/conan-profiles/${profile} \
+            --profile:build=/opt/conan-profiles/${profile} \
+            --output-folder=/opt/deps/${profile} \
+            --build=missing && \
+        rm -rf "${CONAN_HOME}/p/"*/b "${CONAN_HOME}/p/"*/s; \
+    done
+
+# GLFW 3.4 (libstdc++ — shared between gcc-15 and clang-22-libstdc: same ABI)
+RUN cd /opt/deps/src && \
+    git clone --branch 3.4 --depth 1 https://github.com/glfw/glfw.git glfw-libstdc++ && \
+    cd glfw-libstdc++ && mkdir build && cd build && \
+    cmake .. -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_INSTALL_PREFIX=/opt/deps/gcc-15 \
+        -DGLFW_BUILD_DOCS=OFF \
+        -DGLFW_BUILD_TESTS=OFF \
+        -DGLFW_BUILD_EXAMPLES=OFF \
+        -DGLFW_BUILD_WAYLAND=OFF \
+        -DGLFW_BUILD_X11=ON && \
+    cmake --build . --parallel $(nproc) && \
+    cmake --install . && \
+    cmake -DCMAKE_INSTALL_PREFIX=/opt/deps/clang-22-libstdc -P cmake_install.cmake && \
+    rm -rf /opt/deps/src/glfw-libstdc++
+
+# GLFW 3.4 (libc++)
+RUN cd /opt/deps/src && \
+    git clone --branch 3.4 --depth 1 https://github.com/glfw/glfw.git glfw-libc++ && \
+    cd glfw-libc++ && mkdir build && cd build && \
+    CC=/usr/bin/clang-22 CXX=/usr/bin/clang++-22 CXXFLAGS="-stdlib=libc++" \
+    cmake .. -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_INSTALL_PREFIX=/opt/deps/clang-22-libcxx \
+        -DGLFW_BUILD_DOCS=OFF \
+        -DGLFW_BUILD_TESTS=OFF \
+        -DGLFW_BUILD_EXAMPLES=OFF \
+        -DGLFW_BUILD_WAYLAND=OFF \
+        -DGLFW_BUILD_X11=ON && \
+    cmake --build . --parallel $(nproc) && \
+    cmake --install . && \
+    rm -rf /opt/deps/src/glfw-libc++
+
+
+# Environment variable for dependency resolution
+ENV AW_DEPS_DIR=/opt/deps
+
+# fzf keybindings + fd + zoxide + bat integration
+# /home/node/workspace is mounted as volume, use /home/node for persistent config
+RUN mkdir -p /home/node/.config/zoxide && \
+    cat > /home/node/.zshrc <<'ZSHRC'
+# fzf keybindings
+[ -f /usr/share/fzf/key-bindings.zsh ] && source /usr/share/fzf/key-bindings.zsh
+[ -f /usr/share/fzf/completion.zsh ]   && source /usr/share/fzf/completion.zsh
+
+# fd (fdfind)
+alias f='fdfind'
+
+# zoxide
+eval "$(zoxide init zsh)"
+
+# bat as cat
+alias cat='bat'
+ZSHRC
+
+RUN chown -R node:node /home/node/.zshrc
+
+# SSH wrapper: /home/node/.ssh is read-only in the base image.
+# This script uses a writable /tmp dir for known_hosts and identity files,
+# so git push/pull over SSH works without host key verification errors.
+# Stored in /usr/local/bin (persistent) instead of /tmp (tmpfs).
+RUN cat > /usr/local/bin/git-ssh-wrapper <<'WRAPPER'
+#!/bin/sh
+mkdir -p /tmp/ssh-home/.ssh
+# SSH keys are in /home/node/workspace/.ssh (workspace is volume-mounted)
+WORKSPACE_SSH=/home/node/workspace/.ssh
+[ -d "$HOME/.ssh" ] && WORKSPACE_SSH="$HOME/.ssh"
+cp "$WORKSPACE_SSH/id_ed25519" /tmp/ssh-home/.ssh/id_ed25519 2>/dev/null
+cp "$WORKSPACE_SSH/id_ed25519.pub" /tmp/ssh-home/.ssh/id_ed25519.pub 2>/dev/null
+ssh-keyscan -t ed25519,rsa github.com 2>/dev/null | grep -v '^#' > /tmp/ssh-home/.ssh/known_hosts 2>/dev/null
+ssh-keyscan -t ed25519,rsa gitlab.com 2>/dev/null | grep -v '^#' > /tmp/ssh-home/.ssh/known_hosts.gitlab 2>/dev/null
+chmod 600 /tmp/ssh-home/.ssh/id_ed25519 2>/dev/null
+chmod 644 /tmp/ssh-home/.ssh/known_hosts 2>/dev/null
+chmod 644 /tmp/ssh-home/.ssh/known_hosts.gitlab 2>/dev/null
+
+case "$1" in
+  *gitlab.com*)
+    KNOWN_HOSTS=/tmp/ssh-home/.ssh/known_hosts.gitlab
+    ;;
+  *github.com*)
+    KNOWN_HOSTS=/tmp/ssh-home/.ssh/known_hosts
+    ;;
+  *)
+    KNOWN_HOSTS=/tmp/ssh-home/.ssh/known_hosts
+    ;;
+esac
+
+exec /usr/bin/ssh -F /dev/null \
+    -i /tmp/ssh-home/.ssh/id_ed25519 \
+    -o UserKnownHostsFile="$KNOWN_HOSTS" \
+    -o IdentitiesOnly=yes \
+    -o StrictHostKeyChecking=yes \
+    "$@"
+WRAPPER
+RUN chmod 755 /usr/local/bin/git-ssh-wrapper
+
+# Git global config: use SSH wrapper for all git operations
+# /home/node/workspace is mounted as volume, use /home/node for persistent config
+RUN mkdir -p /home/node/.config/git && \
+    cat > /home/node/.config/git/config <<'GITCFG'
+[user]
+    name = Anatoly Ivanov
+    email = ai_vibeqodez@vk.com
+[core]
+    sshCommand = /usr/local/bin/git-ssh-wrapper
+    pager = diff-so-fancy | less --tabs=4 -RF
+[safe]
+    directory = /home/node/workspace
+    directory = /home/node/workspace/*
+GITCFG
+RUN chown -R node:node /home/node/.config
+
+# Set HOME to /home/node so git finds config in /home/node/.config/git/
+# /home/node/workspace is volume-mounted, so files there are overwritten on container start
+ENV HOME=/home/node/workspace
+ENV PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+ENV TZ=Asia/Krasnoyarsk
+ENV GH_CONFIG_DIR=/home/node/.dsh/gh
+
+RUN mkdir -p "${DSH_HOME}/gh" "${CONAN_HOME}" /home/node/workspace \
+    && chown -R node:node "${DSH_HOME}" /home/node/workspace
+
+# 1. Добавляем рантайм-драйверы Mesa (llvmpipe) для работы OpenGL/GLFW в Xvfb
+RUN apt-get update && \
+    apt-get install -y --no-install-recommends \
+        libgl1-mesa-dri \
+        libglx-mesa0 \
+        mesa-utils && \
+    rm -rf /var/lib/apt/lists/*
+
+# 2. Фиксим запуск Xvfb из deepseek-harness-entrypoint / dsh-browser-desktop:
+# убираем заглушку "needs-to-be-defined" и неподдерживаемые флаги +extension
+RUN if [ ! -f /usr/bin/Xvfb.real ]; then mv /usr/bin/Xvfb /usr/bin/Xvfb.real; fi && \
+    printf '%s\n' \
+      '#!/bin/sh' \
+      'has_screen=0' \
+      'skip_next=0' \
+      'count=$#' \
+      'i=0' \
+      'while [ "$i" -lt "$count" ]; do' \
+      '  arg="$1"; shift; i=$((i + 1))' \
+      '  if [ "$skip_next" = "1" ]; then skip_next=0; continue; fi' \
+      '  case "$arg" in' \
+      '    needs-to-be-defined) ;;' \
+      '    +extension|-extension) skip_next=1 ;;' \
+      '    -screen) has_screen=1; set -- "$@" "$arg" ;;' \
+      '    *) set -- "$@" "$arg" ;;' \
+      '  esac' \
+      'done' \
+      'if [ "$has_screen" = "0" ]; then set -- "$@" -screen 0 1280x720x24; fi' \
+      'exec /usr/bin/Xvfb.real "$@"' \
+      > /usr/bin/Xvfb && \
+    chmod 755 /usr/bin/Xvfb && \
+    ln -sf /usr/bin/Xvfb /usr/local/bin/Xvfb && \
+    chmod +x /usr/bin/Xvfb
+
+USER node
+WORKDIR /home/node/workspace
+COPY --from=docker:cli /usr/local/bin/docker /usr/local/bin/docker

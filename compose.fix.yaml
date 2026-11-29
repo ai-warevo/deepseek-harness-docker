@@ -5,10 +5,10 @@
 services:
   deepseek-harness:
     build:
-      dockerfile: Dockerfile.fix
+      dockerfile: Dockerfile.test
       args:
         WITH_GCC15: ${WITH_GCC15:-0}
-    image: dshw:fix
+    image: dshw:test
     extra_hosts:
       - "host.docker.internal:host-gateway"
     environment:
@@ -20,6 +20,7 @@ services:
       DISPLAY: ":99"
       LIBGL_ALWAYS_SOFTWARE: ${LIBGL_ALWAYS_SOFTWARE:-1}
       AW_DEPS_DIR: /opt/deps
+      CONAN_HOME: /home/node/.dsh/conan2
     volumes: !override
       - ${DSH_WORKSPACE:-dsh-workspace}:/home/node/workspace
       - ./dsh-home:/home/node/.dsh
