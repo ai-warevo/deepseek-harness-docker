@@ -25,8 +25,21 @@ services:
       - ${DSH_WORKSPACE:-dsh-workspace}:/home/node/workspace
       - ./dsh-home:/home/node/.dsh
       - /var/run/docker.sock:/var/run/docker.sock
+      # Named volumes (ext4) instead of the 9p Windows mount: about 3x faster C++ builds.
+      # conan2 exists in the image, so the volume is seeded from it; the build dir is pre-created in Dockerfile.test
+      # because a volume on a path missing from the image is owned by root.
+      - dsh-conan:/home/node/.dsh/conan2
+      - smlq-sfw-build:/home/node/workspace/smlq_sfw/build
+    # TSan must disable ASLR via personality(ADDR_NO_RANDOMIZE), which the default seccomp profile rejects.
+    security_opt: !override
+      - no-new-privileges:true
+      - seccomp=unconfined
     group_add:
       - "${DOCKER_GID:-0}"
     tmpfs: !override
       - /tmp:rw,exec,nosuid,nodev,size=2g
       - /home/node/.config/gh:rw,nosuid,nodev,size=64k
+
+volumes:
+  dsh-conan:
+  smlq-sfw-build:
