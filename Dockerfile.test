@@ -1,7 +1,9 @@
 # syntax=docker/dockerfile:1.7
 ARG BASE_IMAGE=docker.io/runzhliu/deepseek-harness:0.2.2-rc.4-r1
 
-FROM ghcr.io/astral-sh/uv:latest AS uv
+# uv pinned by digest: floating :latest re-resolved upstream on 2026-12-12 and
+# forced a full rebuild (uv stage sits above every layer). Bump deliberately.
+FROM ghcr.io/astral-sh/uv:latest@sha256:9e1afff0fa28872489c48436636abdb8b81f1a7cb4ad2052e73cb28b834f0027 AS uv
 
 FROM ${BASE_IMAGE}
 ARG BASE_IMAGE
@@ -297,3 +299,10 @@ RUN curl -fsSL -o /tmp/doxygen.tar.gz \
     install -m 0755 /tmp/doxygen-1.18.0/bin/doxygen /usr/local/bin/doxygen && \
     rm -rf /tmp/doxygen.tar.gz /tmp/doxygen-1.18.0
 USER node
+
+# Docker compose + buildx CLI plugins: docker:cli ships them in cli-plugins,
+# the bare COPY of /usr/local/bin/docker (above) does not include them.
+# compose build delegates to buildx, so both plugins are required.
+COPY --from=docker:cli /usr/local/libexec/docker/cli-plugins /usr/local/libexec/docker/cli-plugins
+# Legacy hyphen alias for agents/scripts calling `docker-compose`.
+COPY --from=docker:cli /usr/local/bin/docker-compose /usr/local/bin/docker-compose
