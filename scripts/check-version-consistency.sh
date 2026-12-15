@@ -50,6 +50,10 @@ require_literal README.en.md "${image_version}-superagent.1"
 require_literal Dockerfile.bwrap "ARG BASE_IMAGE=docker.io/runzhliu/deepseek-harness:${image_version}"
 require_literal Dockerfile.bwrap "ARG BWRAP_IMAGE_VERSION=${bwrap_image_version}"
 require_literal Dockerfile.bwrap 'apt-get install --yes --no-install-recommends bubblewrap'
+# Local build overrides must track the same immutable base revision as compose.yaml.
+require_literal Dockerfile.fix "ARG BASE_IMAGE=docker.io/runzhliu/deepseek-harness:${image_version}"
+require_literal Dockerfile.test "ARG BASE_IMAGE=docker.io/runzhliu/deepseek-harness:${image_version}"
+require_literal test_build_stages.sh "BASE_IMAGE=docker.io/runzhliu/deepseek-harness:${image_version}"
 require_literal compose.yaml "DSH_IMAGE_VERSION:-${image_version}"
 require_literal compose.yaml 'DSH_IMAGE_REPOSITORY:-docker.io/runzhliu/deepseek-harness'
 require_literal compose.yaml 'NODE_IMAGE:-docker.io/library/node:24-trixie'
@@ -67,6 +71,7 @@ require_literal .env.example "DSH_IMAGE_VERSION=${image_version}"
 require_literal .env.example "PNPM_VERSION=${pnpm_version}"
 require_literal .env.example 'DSH_IMAGE_REPOSITORY=docker.io/runzhliu/deepseek-harness'
 require_literal .env.example 'NODE_IMAGE=docker.io/library/node:24-trixie'
+require_literal .env.example 'DSH_WORKSPACE=dsh-workspace'
 require_literal .env.lan.example "CADDY_IMAGE=docker.io/library/caddy:${caddy_version}-alpine"
 require_literal .env.lan.example "DSH_IMAGE_VERSION=${image_version}"
 require_literal charts/deepseek-harness/Chart.yaml "appVersion: \"${dsh_version}\""

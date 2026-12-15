@@ -1,4 +1,6 @@
 # syntax=docker/dockerfile:1.7
+# Keep this default in sync with compose.yaml DSH_IMAGE_VERSION / .env.example.
+# scripts/check-version-consistency.sh fails the build on a mismatch.
 ARG BASE_IMAGE=docker.io/runzhliu/deepseek-harness:0.2.2-rc.4-r1
 FROM ${BASE_IMAGE}
 
