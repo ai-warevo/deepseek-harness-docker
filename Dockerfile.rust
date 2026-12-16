@@ -1,0 +1,113 @@
+# syntax=docker/dockerfile:1.7
+# Rust-only DSH environment. Derived from the upstream DSH image and the official
+# Rust image; deliberately independent of Dockerfile.test (C++/Conan/GUI stack).
+#
+# Build/run with:
+#   docker compose -f compose.yaml -f compose.rust.yaml up -d --build
+
+ARG BASE_IMAGE=docker.io/runzhliu/deepseek-harness:0.2.2-rc.4-r1
+ARG RUST_IMAGE=docker.io/library/rust:1.100.1-slim-trixie
+
+# rustfmt and clippy are needed by the normal dev loop; install them before copying
+# the toolchain so the final image only receives a ready rustup/cargo tree.
+FROM ${RUST_IMAGE} AS rust
+RUN rustup component add rustfmt clippy
+
+# Tools that are already part of the current DSH test environment and are unrelated
+# to C++: Docker CLI + Compose plugins.
+FROM docker:cli AS docker
+
+FROM ${BASE_IMAGE}
+ARG BASE_IMAGE
+
+USER root
+
+# gh is absent from the upstream DSH image; ssh is needed by git-ssh-wrapper.
+RUN apt-get update && \
+    apt-get install -y --no-install-recommends gh openssh-client && \
+    rm -rf /var/lib/apt/lists/*
+
+COPY --from=rust /usr/local/rustup /usr/local/rustup
+COPY --from=rust /usr/local/cargo /usr/local/cargo
+
+COPY --from=docker /usr/local/bin/docker /usr/local/bin/docker
+COPY --from=docker /usr/local/libexec/docker/cli-plugins /usr/local/libexec/docker/cli-plugins
+COPY --from=docker /usr/local/bin/docker-compose /usr/local/bin/docker-compose
+
+# CARGO_HOME lives under /home/node so compose can back it with a writable volume
+# while the container root stays read-only. RUSTUP_HOME stays in the image.
+ENV RUSTUP_HOME=/usr/local/rustup \
+    CARGO_HOME=/home/node/.cargo \
+    RUSTUP_TOOLCHAIN=1.100.1 \
+    PATH=/usr/local/cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+    HOME=/home/node \
+    XDG_CONFIG_HOME=/home/node/.config \
+    TZ=Asia/Krasnoyarsk \
+    GH_CONFIG_DIR=/home/node/.dsh/gh
+
+# /etc/profile rewrites PATH for login shells, so keep cargo available there too.
+RUN printf 'export PATH="/usr/local/cargo/bin:$PATH"\n' > /etc/profile.d/rust.sh && \
+    chmod 0644 /etc/profile.d/rust.sh
+
+RUN rustc --version | grep '^rustc 1\.100\.1 ' && \
+    cargo --version && \
+    rustfmt --version && \
+    cargo clippy --version && \
+    gh --version && \
+    docker --version
+
+# SSH wrapper: the base image has a read-only /home/node/.ssh. Keys are taken
+# from the writable workspace mount and known_hosts is rebuilt under /tmp.
+RUN cat > /usr/local/bin/git-ssh-wrapper <<'WRAPPER'
+#!/bin/sh
+mkdir -p /tmp/ssh-home/.ssh
+WORKSPACE_SSH=/home/node/workspace/.ssh
+[ -d "$HOME/.ssh" ] && WORKSPACE_SSH="$HOME/.ssh"
+cp "$WORKSPACE_SSH/id_ed25519" /tmp/ssh-home/.ssh/id_ed25519 2>/dev/null
+cp "$WORKSPACE_SSH/id_ed25519.pub" /tmp/ssh-home/.ssh/id_ed25519.pub 2>/dev/null
+ssh-keyscan -t ed25519,rsa github.com 2>/dev/null | grep -v '^#' > /tmp/ssh-home/.ssh/known_hosts 2>/dev/null
+ssh-keyscan -t ed25519,rsa gitlab.com 2>/dev/null | grep -v '^#' > /tmp/ssh-home/.ssh/known_hosts.gitlab 2>/dev/null
+chmod 600 /tmp/ssh-home/.ssh/id_ed25519 2>/dev/null
+chmod 644 /tmp/ssh-home/.ssh/known_hosts 2>/dev/null
+chmod 644 /tmp/ssh-home/.ssh/known_hosts.gitlab 2>/dev/null
+
+case "$1" in
+  *gitlab.com*)
+    KNOWN_HOSTS=/tmp/ssh-home/.ssh/known_hosts.gitlab
+    ;;
+  *github.com*)
+    KNOWN_HOSTS=/tmp/ssh-home/.ssh/known_hosts
+    ;;
+  *)
+    KNOWN_HOSTS=/tmp/ssh-home/.ssh/known_hosts
+    ;;
+esac
+
+exec /usr/bin/ssh -F /dev/null \
+    -i /tmp/ssh-home/.ssh/id_ed25519 \
+    -o UserKnownHostsFile="$KNOWN_HOSTS" \
+    -o IdentitiesOnly=yes \
+    -o StrictHostKeyChecking=yes \
+    "$@"
+WRAPPER
+RUN chmod 755 /usr/local/bin/git-ssh-wrapper
+
+# Use the SSH wrapper for git remotes. Keep the pager out of this image: no
+# diff-so-fancy/npm install is needed for the Rust work.
+RUN mkdir -p /home/node/.config/git /home/node/.cargo /home/node/workspace && \
+    cat > /home/node/.config/git/config <<'GITCFG'
+[user]
+    name = Anatoly Ivanov
+    email = ai_vibeqodez@vk.com
+[core]
+    sshCommand = /usr/local/bin/git-ssh-wrapper
+[safe]
+    directory = /home/node/workspace
+    directory = /home/node/workspace/*
+GITCFG
+RUN groupadd -g 1001 docker 2>/dev/null || true && \
+    usermod -aG docker node 2>/dev/null || true && \
+    chown -R node:node /home/node/.config /home/node/.cargo /home/node/workspace
+
+USER node
+WORKDIR /home/node/workspace

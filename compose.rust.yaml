@@ -1,0 +1,39 @@
+# Rust-only DSH environment (Dockerfile.rust). Overlay for compose.yaml:
+#
+#   docker compose -f compose.yaml -f compose.rust.yaml up -d --build
+#
+# Do not add compose.fix.yaml here: that overlay is the C++/Conan/TSan
+# environment. The same compose service name and project name are used so the
+# switch recreates the existing DSH container while keeping dsh-home/workspace.
+services:
+  deepseek-harness:
+    build:
+      dockerfile: Dockerfile.rust
+    image: dshw:rust
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    environment:
+      DOCKER_HOST: ${DOCKER_HOST:-unix:///var/run/docker.sock}
+      HOME: /home/node
+      DSH_HOME: /home/node/.dsh
+      XDG_CONFIG_HOME: /home/node/.config
+      GH_CONFIG_DIR: /home/node/.dsh/gh
+      GITHUB_TOKEN: ${GITHUB_TOKEN}
+      DISPLAY: ":99"
+      LIBGL_ALWAYS_SOFTWARE: ${LIBGL_ALWAYS_SOFTWARE:-1}
+    volumes: !override
+      - ${DSH_WORKSPACE:-dsh-workspace}:/home/node/workspace
+      - ./dsh-home:/home/node/.dsh
+      - /var/run/docker.sock:/var/run/docker.sock
+      # Writable cargo registry/cache while the container root remains read-only.
+      - dsh-cargo:/home/node/.cargo
+    security_opt: !override
+      - no-new-privileges:true
+    group_add:
+      - "${DOCKER_GID:-0}"
+    tmpfs: !override
+      - /tmp:rw,exec,nosuid,nodev,size=2g
+      - /home/node/.config/gh:rw,nosuid,nodev,size=64k
+
+volumes:
+  dsh-cargo:
